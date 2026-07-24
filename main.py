@@ -1,270 +1,180 @@
 import streamlit as st
-import yfinance as yf
 import pandas as pd
 import plotly.graph_objects as go
-from datetime import timedelta
-import requests
+from datetime import date
+from common import (
+    STOCKS, FACTORS, search_naver_news, call_solar_json,
+    suggest_event_date, suggest_factors, discover_related_events,
+    analyze_stocks, save_event, load_events, init_event_db,
+)
 
-st.set_page_config(page_title="반도체 공급망 이슈 vs 주가 분석", layout="wide")
+st.set_page_config(page_title="반도체 사건-주가 분석", layout="wide")
+init_event_db()
 
-st.title("📊 반도체 공급망 이슈 & 주가 반응 분석")
-st.caption("소재·부품·공정 관련 이슈가 반도체 기업 주가에 미치는 영향을 분석합니다")
+st.title("📊 반도체 사건 & 주가 반응 분석")
+st.caption("사건 키워드를 검색하면 AI가 정확한 발생일을 추정하고, 대형주 주가 반응을 분석합니다")
 
-# ---------------------------
-# 뉴스 API 키 - 시크릿에서 읽어오기
-# ---------------------------
-naver_client_id = st.secrets.get("NAVER_CLIENT_ID", "")
-naver_client_secret = st.secrets.get("NAVER_CLIENT_SECRET", "")
-use_news = bool(naver_client_id and naver_client_secret)
+naver_id = st.secrets.get("NAVER_CLIENT_ID", "")
+naver_secret = st.secrets.get("NAVER_CLIENT_SECRET", "")
+solar_key = st.secrets.get("SOLAR_API_KEY", "")
 
-@st.cache_data
-def search_naver_news(keyword, client_id, client_secret, sort="date", display=30):
-    url = "https://openapi.naver.com/v1/search/news.json"
-    headers = {
-        "X-Naver-Client-Id": client_id,
-        "X-Naver-Client-Secret": client_secret,
-    }
-    params = {"query": keyword, "display": display, "sort": sort}
-    res = requests.get(url, headers=headers, params=params, timeout=10)
-    if res.status_code != 200:
-        return None
-    return res.json()
-
-def clean_html(text):
-    return text.replace("<b>", "").replace("</b>", "").replace("&quot;", '"').replace("&amp;", "&")
-
-# ---------------------------
-# 기본 제공 사건 (빠른 선택용)
-# ---------------------------
-DEFAULT_EVENTS = {
-    "2019 일본 수출규제 (7/4)": {"date": "2019-07-04", "keyword": "반도체 수출규제"},
-    "2022 미국 반도체 수출통제 (10/7)": {"date": "2022-10-07", "keyword": "반도체 수출통제"},
-    "2024 대만 지진 (4/3)": {"date": "2024-04-03", "keyword": "TSMC 지진"},
-    "2020 코로나19 팬데믹 선언 (3/11)": {"date": "2020-03-11", "keyword": "반도체 코로나 공급망"},
-    "2021 텍사스 한파 삼성 오스틴 셧다운 (2/16)": {"date": "2021-02-16", "keyword": "삼성 오스틴 공장 정전"},
-    "2023 삼성 낸드 감산 발표 (4/7)": {"date": "2023-04-07", "keyword": "삼성전자 감산"},
-}
-
-# ---------------------------
-# 반도체 관련 종목 유니버스
-# ---------------------------
-STOCK_UNIVERSE = {
-    "삼성전자": "005930.KS",
-    "SK하이닉스": "000660.KS",
-    "DB하이텍": "000990.KS",
-    "동진쎄미켐": "005290.KS",
-    "솔브레인": "357780.KS",
-    "SK머티리얼즈에어플러스": "290690.KQ",
-    "원익IPS": "240810.KQ",
-    "테스": "095610.KQ",
-    "피에스케이": "319660.KQ",
-    "한미반도체": "042700.KS",
-    "이오테크닉스": "039030.KQ",
-    "리노공업": "058470.KQ",
-    "케이씨텍": "281820.KQ",
-    "유니테스트": "086390.KQ",
-    "티씨케이": "064760.KQ",
-    "하나머티리얼즈": "166090.KQ",
-    "TSMC (미국상장)": "TSM",
-    "Intel": "INTC",
-    "NVIDIA": "NVDA",
-    "AMD": "AMD",
-    "Qualcomm": "QCOM",
-    "Broadcom": "AVGO",
-    "Texas Instruments": "TXN",
-    "Micron": "MU",
-    "Marvell": "MRVL",
-    "ON Semiconductor": "ON",
-    "Analog Devices": "ADI",
-    "Skyworks": "SWKS",
-    "Applied Materials": "AMAT",
-    "Lam Research": "LRCX",
-    "KLA Corporation": "KLAC",
-    "ASML": "ASML",
-    "Tokyo Electron": "8035.T",
-    "Shin-Etsu Chemical": "4063.T",
-    "Sumco": "3436.T",
-    "Advantest": "6857.T",
-    "UMC (연합미전)": "UMC",
-    "ASE Technology": "ASX",
-}
+if not (naver_id and naver_secret):
+    st.error("Secrets에 NAVER_CLIENT_ID, NAVER_CLIENT_SECRET을 등록해주세요.")
+    st.stop()
+if not solar_key:
+    st.error("Secrets에 SOLAR_API_KEY를 등록해주세요.")
+    st.stop()
 
 # ---------------------------
 # 세션 상태 초기화
 # ---------------------------
-if "event_date" not in st.session_state:
-    st.session_state.event_date = pd.to_datetime(DEFAULT_EVENTS["2019 일본 수출규제 (7/4)"]["date"])
-if "event_keyword" not in st.session_state:
-    st.session_state.event_keyword = DEFAULT_EVENTS["2019 일본 수출규제 (7/4)"]["keyword"]
-if "event_label" not in st.session_state:
-    st.session_state.event_label = "2019 일본 수출규제 (7/4)"
+for key in ["active_event", "date_suggestion", "date_articles", "confirmed_event",
+            "factor_suggestion", "related_candidates"]:
+    if key not in st.session_state:
+        st.session_state[key] = None
 
 # ---------------------------
-# 사이드바 - 사건 선택 방식
+# 1. 사건 검색
 # ---------------------------
-st.sidebar.header("1. 분석할 사건 정하기")
-mode = st.sidebar.radio("사건 선택 방식", ["빠른 선택 (프리셋)", "뉴스 검색으로 찾기"])
+st.subheader("1️⃣ 사건 검색")
+keyword = st.text_input("사건 키워드를 입력하세요", placeholder="예: 우크라이나 전쟁")
 
-if mode == "빠른 선택 (프리셋)":
-    preset_name = st.sidebar.selectbox("사건 선택", list(DEFAULT_EVENTS.keys()))
-    if st.sidebar.button("이 사건으로 분석하기"):
-        st.session_state.event_date = pd.to_datetime(DEFAULT_EVENTS[preset_name]["date"])
-        st.session_state.event_keyword = DEFAULT_EVENTS[preset_name]["keyword"]
-        st.session_state.event_label = preset_name
+col1, col2 = st.columns([1, 1])
+with col1:
+    if st.button("🔍 AI로 정확한 날짜 찾기", disabled=not keyword):
+        st.session_state.active_event = keyword
+        st.session_state.confirmed_event = None
+        articles = search_naver_news(keyword, naver_id, naver_secret, sort="sim", display=20)
+        st.session_state.date_articles = articles
+        with st.spinner("Solar AI가 기사들을 분석해서 사건 발생일을 추정하는 중..."):
+            st.session_state.date_suggestion = suggest_event_date(keyword, articles, solar_key)
+
+with col2:
+    if st.button("🔎 관련 사건 더보기", disabled=not keyword):
+        with st.spinner("Solar AI가 관련 사건들을 찾는 중..."):
+            st.session_state.related_candidates = discover_related_events(keyword, solar_key)
+
+# ---------------------------
+# AI 날짜 추정 결과 표시
+# ---------------------------
+if st.session_state.date_suggestion:
+    result = st.session_state.date_suggestion
+    if "error" in result:
+        st.error(f"Solar API 오류: {result['error']}")
+    else:
+        conf_emoji = {"high": "🟢", "medium": "🟡", "low": "🔴"}.get(result.get("confidence", ""), "⚪")
+        st.info(f"{conf_emoji} **AI 추정 사건일**: {result.get('date', '알 수 없음')} "
+                f"(확신도: {result.get('confidence', '?')})\n\n**근거**: {result.get('reason', '')}")
+
+        with st.expander("참고한 뉴스 기사 목록"):
+            for a in st.session_state.date_articles[:20]:
+                st.write(f"- [{a['date']}] {a['title']}")
+
+        try:
+            default_date = pd.to_datetime(result.get("date")).date()
+        except Exception:
+            default_date = date.today()
+
+        confirmed_date = st.date_input("사건 발생일 확인/수정", value=default_date, key="date_confirm_input")
+
+        if st.button("✅ 이 날짜로 확정"):
+            st.session_state.confirmed_event = {
+                "name": st.session_state.active_event,
+                "date": pd.to_datetime(confirmed_date),
+            }
+            with st.spinner("사건 유형 분류 중..."):
+                st.session_state.factor_suggestion = suggest_factors(
+                    st.session_state.active_event, result.get("reason", ""), solar_key
+                )
+            st.rerun()
+
+# ---------------------------
+# 관련 사건 후보 표시
+# ---------------------------
+if st.session_state.related_candidates:
+    st.markdown("---")
+    st.subheader("🔎 관련 사건 후보")
+    candidates = st.session_state.related_candidates
+    labels = [f"{c.get('name', '?')} ({c.get('approx_date', '?')}) — {c.get('reason', '')}" for c in candidates]
+    idx = st.radio("분석하고 싶은 사건을 선택하세요", range(len(labels)), format_func=lambda i: labels[i])
+
+    if st.button("이 사건으로 날짜 다시 찾기"):
+        chosen_name = candidates[idx]["name"]
+        st.session_state.active_event = chosen_name
+        st.session_state.confirmed_event = None
+        articles = search_naver_news(chosen_name, naver_id, naver_secret, sort="sim", display=20)
+        st.session_state.date_articles = articles
+        with st.spinner("Solar AI가 기사들을 분석해서 사건 발생일을 추정하는 중..."):
+            st.session_state.date_suggestion = suggest_event_date(chosen_name, articles, solar_key)
         st.rerun()
 
-else:
-    if not use_news:
-        st.sidebar.warning("뉴스 검색을 쓰려면 Secrets에 네이버 API 키 등록이 필요해요.")
-    else:
-        st.sidebar.caption(
-            "💡 팁: 넓은 키워드는 오늘 날짜 기사만 잔뜩 나올 수 있어요. "
-            "가능하면 '호르무즈 봉쇄 6월'처럼 시기나 관련 키워드를 함께 넣거나, "
-            "'정확도순'으로 최초 보도를 먼저 찾아보세요."
-        )
-        search_keyword = st.sidebar.text_input("사건 키워드로 검색", placeholder="예: 삼성 파운드리 수율")
-        sort_option = st.sidebar.radio(
-            "정렬 방식", ["최신순", "정확도순"], horizontal=True,
-            help="정확도순은 관련도가 높은 대표 기사(최초 보도일 가능성)를 우선 보여줍니다.",
-        )
-        sort_param = "date" if sort_option == "최신순" else "sim"
-
-        if search_keyword:
-            news_data = search_naver_news(search_keyword, naver_client_id, naver_client_secret, sort=sort_param)
-
-            if news_data and news_data.get("items"):
-                items = news_data["items"]
-                options = []
-                for item in items:
-                    try:
-                        pub_date = pd.to_datetime(item["pubDate"]).date()
-                    except Exception:
-                        continue
-                    title = clean_html(item["title"])
-                    options.append((f"[{pub_date}] {title}", pub_date, title))
-
-                if options:
-                    labels = [o[0] for o in options]
-                    selected_idx = st.sidebar.radio(
-                        "관련 기사 중 사건을 대표하는 기사를 선택하세요",
-                        range(len(labels)),
-                        format_func=lambda i: labels[i],
-                    )
-                    if st.sidebar.button("이 기사 날짜로 분석하기"):
-                        chosen_date, chosen_title = options[selected_idx][1], options[selected_idx][2]
-                        st.session_state.event_date = pd.to_datetime(chosen_date)
-                        st.session_state.event_keyword = search_keyword
-                        st.session_state.event_label = f"{search_keyword} ({chosen_date})"
-                        st.rerun()
-                else:
-                    st.sidebar.info("날짜를 파싱할 수 있는 기사가 없습니다.")
-            else:
-                st.sidebar.info("검색 결과가 없습니다. 다른 키워드로 시도해보세요.")
-
-st.sidebar.markdown("---")
-st.sidebar.markdown(f"**현재 선택된 사건**: {st.session_state.event_label}")
-st.sidebar.markdown(f"**사건일**: {st.session_state.event_date.date()}")
-
-event_date = st.session_state.event_date
-
 # ---------------------------
-# 사이드바 - 종목 & 기간 선택
+# 2. 확정된 사건 → 주가 분석
 # ---------------------------
-st.sidebar.header("2. 비교할 기업 정하기")
-selected_companies = st.sidebar.multiselect(
-    "기업 검색 및 선택 (타이핑으로 검색 가능)",
-    list(STOCK_UNIVERSE.keys()),
-    default=["삼성전자", "SK하이닉스", "TSMC (미국상장)"],
-)
+if st.session_state.confirmed_event:
+    st.markdown("---")
+    event_name = st.session_state.confirmed_event["name"]
+    event_date = st.session_state.confirmed_event["date"]
 
-st.sidebar.header("3. 분석 기간")
-days_before = st.sidebar.slider("사건 이전 기간 (일)", 5, 60, 30)
-days_after = st.sidebar.slider("사건 이후 기간 (일)", 5, 60, 30)
+    st.subheader(f"2️⃣ '{event_name}' ({event_date.date()}) 주가 반응 분석")
 
-if not selected_companies:
-    st.warning("사이드바에서 비교할 기업을 최소 1개 이상 선택해주세요.")
-    st.stop()
-
-# ---------------------------
-# 주가 데이터 수집
-# ---------------------------
-@st.cache_data
-def get_stock_data(ticker, start, end):
-    df = yf.download(ticker, start=start, end=end, progress=False)
-    if isinstance(df.columns, pd.MultiIndex):
-        df.columns = df.columns.get_level_values(0)
-    return df
-
-start_date = event_date - timedelta(days=days_before)
-end_date = event_date + timedelta(days=days_after)
-
-st.subheader(f"1️⃣ '{st.session_state.event_label}' 전후 주가 변동 비교 (정규화)")
-
-fig = go.Figure()
-data_dict = {}
-
-for company in selected_companies:
-    ticker = STOCK_UNIVERSE[company]
-    df = get_stock_data(ticker, start_date, end_date)
-
-    if df.empty or "Close" not in df.columns:
-        st.warning(f"{company} 데이터를 가져오지 못했습니다. (티커: {ticker})")
-        continue
-
-    close = df["Close"].dropna()
-    if close.empty:
-        st.warning(f"{company} 종가 데이터가 없습니다.")
-        continue
-
-    idx = close.index.get_indexer([event_date], method="nearest")[0]
-    base_price = close.iloc[idx]
-    normalized = (close / base_price) * 100
-    data_dict[company] = normalized
-
-    fig.add_trace(go.Scatter(
-        x=normalized.index, y=normalized.values,
-        mode="lines", name=company
-    ))
-
-if data_dict:
-    fig.add_vline(x=event_date, line_dash="dash", line_color="red",
-                  annotation_text="사건 발생일", annotation_position="top")
-    fig.update_layout(
-        xaxis_title="날짜", yaxis_title="정규화 주가 (사건일=100)",
-        hovermode="x unified", height=500,
+    selected_companies = st.multiselect(
+        "비교할 기업 선택 (10개 중 검색해서 선택 가능)",
+        list(STOCKS.keys()),
+        default=["삼성전자", "SK하이닉스", "TSMC"],
     )
-    st.plotly_chart(fig, use_container_width=True)
-else:
-    st.error("표시할 데이터가 없습니다.")
-    st.stop()
+    c1, c2 = st.columns(2)
+    with c1:
+        days_before = st.slider("사건 이전 기간 (일)", 5, 60, 30)
+    with c2:
+        days_after = st.slider("사건 이후 기간 (일)", 5, 60, 30)
+
+    if selected_companies:
+        normalized_dict, summary_rows = analyze_stocks(selected_companies, event_date, days_before, days_after)
+
+        if normalized_dict:
+            fig = go.Figure()
+            for company, series in normalized_dict.items():
+                fig.add_trace(go.Scatter(x=series.index, y=series.values, mode="lines", name=company))
+            fig.add_vline(x=event_date, line_dash="dash", line_color="red",
+                          annotation_text="사건 발생일", annotation_position="top")
+            fig.update_layout(xaxis_title="날짜", yaxis_title="정규화 주가 (사건일=100)",
+                              hovermode="x unified", height=500)
+            st.plotly_chart(fig, use_container_width=True)
+            st.dataframe(pd.DataFrame(summary_rows), use_container_width=True)
+
+            st.markdown("**사건 유형 태깅** (AI 제안, 확인/수정 가능)")
+            suggested = st.session_state.factor_suggestion or []
+            chosen_factors = []
+            cols = st.columns(3)
+            for i, (fkey, flabel) in enumerate(FACTORS.items()):
+                with cols[i % 3]:
+                    if st.checkbox(flabel, value=(fkey in suggested), key=f"factor_{fkey}"):
+                        chosen_factors.append(fkey)
+
+            if st.button("💾 이 분석 저장하기"):
+                save_event(event_name, str(event_date.date()), chosen_factors, summary_rows)
+                st.success(f"'{event_name}' 사건이 저장되었습니다. (현재 {len(load_events())}개 저장됨)")
+        else:
+            st.warning("주가 데이터를 가져오지 못했습니다.")
+    else:
+        st.warning("비교할 기업을 최소 1개 이상 선택해주세요.")
 
 # ---------------------------
-# 변동률 요약 테이블
+# 저장된 데이터 확인
 # ---------------------------
-st.subheader("2️⃣ 사건 전후 변동률 요약")
-
-summary_rows = []
-for company, normalized in data_dict.items():
-    before = normalized[normalized.index < event_date]
-    after = normalized[normalized.index >= event_date]
-    if len(before) == 0 or len(after) == 0:
-        continue
-    change_pct = after.iloc[-1] - 100
-    max_drop = after.min() - 100
-    summary_rows.append({
-        "기업": company,
-        "사건일 대비 최종 변동률(%)": round(change_pct, 2),
-        "사건 후 최대 하락폭(%)": round(max_drop, 2),
-    })
-
-st.dataframe(pd.DataFrame(summary_rows), use_container_width=True)
-
-# ---------------------------
-# 원본 데이터
-# ---------------------------
-with st.expander("📄 원본 주가 데이터 보기"):
-    for company in selected_companies:
-        if company in data_dict:
-            ticker = STOCK_UNIVERSE[company]
-            st.write(f"**{company}** ({ticker})")
-            st.dataframe(get_stock_data(ticker, start_date, end_date))
+st.markdown("---")
+with st.expander(f"📄 저장된 사건 데이터 보기 ({len(load_events())}개)"):
+    events = load_events()
+    if events:
+        rows = []
+        for e in events:
+            rows.append({
+                "사건명": e["event_name"],
+                "날짜": e["event_date"],
+                "요인": ", ".join(FACTORS.get(f, f) for f in e["factors"]),
+                "동일날짜 다중사건": "⚠️" if e["multi_event_day"] else "",
+            })
+        st.dataframe(pd.DataFrame(rows), use_container_width=True)
+    else:
+        st.write("아직 저장된 사건이 없습니다.")
