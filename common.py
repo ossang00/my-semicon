@@ -36,7 +36,7 @@ SOLAR_API_URL = "https://api.upstage.ai/v1/chat/completions"
 
 
 # ---------------------------
-# 네이버 뉴스 검색 (제목 + 요약 모두 수집)
+# 네이버 뉴스 검색
 # ---------------------------
 @st.cache_data
 def search_naver_news(keyword, client_id, client_secret, sort="sim", display=30):
@@ -69,10 +69,6 @@ def clean_html(text):
 
 
 def search_event_articles(keyword, client_id, client_secret):
-    """
-    정확도순 + 최신순 결과를 합쳐서(제목 기준 중복 제거) 날짜 오름차순으로 정렬해 반환합니다.
-    Solar에게 근거자료로 넘길 때도, 사람이 참고자료로 확인할 때도 이 함수 결과를 그대로 씁니다.
-    """
     articles_sim = search_naver_news(keyword, client_id, client_secret, sort="sim", display=30)
     articles_date = search_naver_news(keyword, client_id, client_secret, sort="date", display=30)
     combined = {}
@@ -84,7 +80,25 @@ def search_event_articles(keyword, client_id, client_secret):
 
 
 # ---------------------------
-# Solar API 호출 (JSON 구조화 출력)
+# Solar API 호출 — 일반 텍스트 응답
+# ---------------------------
+def call_solar_text(prompt, api_key, temperature=0.2):
+    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+    payload = {
+        "model": "solar-pro2",
+        "messages": [{"role": "user", "content": prompt}],
+        "temperature": temperature,
+    }
+    try:
+        res = requests.post(SOLAR_API_URL, headers=headers, json=payload, timeout=30)
+        res.raise_for_status()
+        return res.json()["choices"][0]["message"]["content"]
+    except Exception as e:
+        return f"[오류] {e}"
+
+
+# ---------------------------
+# Solar API 호출 — JSON 구조화 응답
 # ---------------------------
 def call_solar_json(prompt, api_key, temperature=0.2):
     headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
@@ -103,28 +117,43 @@ def call_solar_json(prompt, api_key, temperature=0.2):
         return {"error": str(e)}
 
 
-def suggest_event_date_grounded(event_name, articles, api_key):
+# ---------------------------
+# 2단계 날짜 추정: 1) 자유 답변 받기 → 2) 그 답변에서 날짜만 추출
+# ---------------------------
+def get_event_date_answer(event_name, articles, api_key):
     """
-    검색된 기사(제목+요약)를 근거자료로 제공하고, 그 안에서만 날짜를 판단하도록 요청합니다.
-    모델 자체 지식이 아니라 제공된 자료에 근거하도록 강제해서 정확도를 높입니다.
+    1단계: Solar에게 자유롭게 답변하도록 요청 (JSON 강제 없음).
+    검색된 기사가 있으면 참고자료로 같이 주되, 모델 자체 지식도 함께 활용하도록 안내합니다.
     """
-    if not articles:
-        article_text = "(검색된 기사 없음)"
+    if articles:
+        lines = [f"- 날짜: {a['date']} / 제목: {a['title']}" for a in articles[:20]]
+        article_context = "\n\n참고로 검색된 관련 기사 목록입니다 (있다면 참고하되, 없거나 관련 없어도 알고 있는 지식으로 답변하세요):\n" + "\n".join(lines)
     else:
-        lines = []
-        for a in articles[:25]:
-            lines.append(f"- 날짜: {a['date']} / 제목: {a['title']} / 요약: {a['description']}")
-        article_text = "\n".join(lines)
+        article_context = ""
 
-    prompt = f"""다음은 "{event_name}" 사건과 관련해 실제로 검색된 뉴스 기사 목록(날짜/제목/요약)입니다.
+    prompt = f""""{event_name}" 사건이 정확히 언제 발생했는지 알려주세요.
+알고 있는 지식을 바탕으로 최대한 구체적인 날짜(연-월-일)를 답변해주세요.
+정확한 일자까지는 모르더라도 아는 범위까지 답변하고, 얼마나 확신하는지도 말해주세요.
+{article_context}"""
 
-{article_text}
+    return call_solar_text(prompt, api_key)
 
-위에 제공된 기사 내용만 근거로 사용해서, 이 사건이 실제로 발생한 정확한 날짜를 판단해주세요.
-지침:
-- 기사에 나온 내용 외의 정보는 절대 추측하지 마세요.
-- 여러 기사가 같은 시점을 가리키면 그 날짜를 채택하세요.
-- 제공된 기사만으로 판단하기 어렵거나 이 사건과 관련된 기사가 보이지 않으면, date를 null로, confidence를 "low"로 표시하세요.
+
+def extract_date_from_answer(answer_text, api_key):
+    """
+    2단계: 1단계의 자유 답변 텍스트에서 날짜와 확신도만 뽑아냅니다.
+    이 단계는 '추론'이 아니라 '추출'이라 JSON 강제가 오히려 안정적으로 작동합니다.
+    """
+    prompt = f"""다음은 어떤 사건의 발생일에 대한 답변입니다:
+
+---
+{answer_text}
+---
+
+위 답변에서 언급된 사건 발생 날짜를 추출해주세요.
+- 정확한 연-월-일이 나와있으면 그대로, 월까지만 나와있으면 일은 01로 채워서 표시하세요.
+- 날짜를 특정할 수 없다고 답변했다면 date를 null로 표시하세요.
+- 답변에서 스스로 표현한 확신 정도를 confidence로 판단하세요 (high/medium/low).
 
 다음 JSON 형식으로만 답변하세요:
 {{"date": "YYYY-MM-DD 또는 null", "confidence": "high 또는 medium 또는 low"}}"""
