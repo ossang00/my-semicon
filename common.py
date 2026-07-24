@@ -39,7 +39,7 @@ SOLAR_API_URL = "https://api.upstage.ai/v1/chat/completions"
 # 네이버 뉴스 검색
 # ---------------------------
 @st.cache_data
-def search_naver_news(keyword, client_id, client_secret, sort="sim", display=20):
+def search_naver_news(keyword, client_id, client_secret, sort="sim", display=30):
     url = "https://openapi.naver.com/v1/search/news.json"
     headers = {
         "X-Naver-Client-Id": client_id,
@@ -67,6 +67,42 @@ def clean_html(text):
             .replace("&quot;", '"').replace("&amp;", "&"))
 
 
+def search_articles_combined(keyword, client_id, client_secret):
+    """정확도순 + 최신순 결과를 합쳐서 더 넓게 기사를 모읍니다 (제목 기준 중복 제거)."""
+    articles_sim = search_naver_news(keyword, client_id, client_secret, sort="sim", display=30)
+    articles_date = search_naver_news(keyword, client_id, client_secret, sort="date", display=30)
+    combined = {}
+    for a in articles_sim + articles_date:
+        combined[a["title"]] = a
+    return list(combined.values())
+
+
+def cluster_articles_by_date(articles, gap_days=3):
+    """
+    기사 날짜가 gap_days 이내로 가까우면 같은 그룹으로 묶습니다.
+    기사 개수가 가장 많은 그룹이 리스트 맨 앞에 오도록 정렬해서 반환합니다.
+    """
+    if not articles:
+        return []
+
+    sorted_articles = sorted(articles, key=lambda a: a["date"])
+    clusters = []
+    current = [sorted_articles[0]]
+
+    for a in sorted_articles[1:]:
+        prev_date = pd.to_datetime(current[-1]["date"])
+        cur_date = pd.to_datetime(a["date"])
+        if (cur_date - prev_date).days <= gap_days:
+            current.append(a)
+        else:
+            clusters.append(current)
+            current = [a]
+    clusters.append(current)
+
+    clusters.sort(key=len, reverse=True)
+    return clusters
+
+
 # ---------------------------
 # Solar API 호출 (JSON 구조화 출력)
 # ---------------------------
@@ -85,28 +121,6 @@ def call_solar_json(prompt, api_key, temperature=0.3):
         return json.loads(content)
     except Exception as e:
         return {"error": str(e)}
-
-
-def suggest_event_date(event_name, articles, api_key):
-    if not articles:
-        article_text = "(검색된 기사 없음)"
-    else:
-        article_text = "\n".join(f"- [{a['date']}] {a['title']}" for a in articles[:20])
-
-    prompt = f"""다음은 "{event_name}" 관련 뉴스 기사 목록입니다. 기사 날짜와 제목을 참고하여
-이 사건이 실제로 발생한 정확한 날짜를 추정해주세요.
-
-기사 목록:
-{article_text}
-
-주의사항:
-- 기사가 보도된 날짜와 실제 사건 발생일은 다를 수 있습니다. 가장 이른 시점에 몰려서 보도된 날짜를 우선 참고하세요.
-- 확신이 낮으면 confidence를 "low"로 표시하세요.
-
-다음 JSON 형식으로만 답변하세요:
-{{"date": "YYYY-MM-DD", "confidence": "high", "reason": "간단한 판단 근거"}}"""
-
-    return call_solar_json(prompt, api_key)
 
 
 def suggest_factors(event_name, reason, api_key):
@@ -145,132 +159,4 @@ def discover_todays_issues(articles_text, today_str, api_key):
 이 목록에서 반도체 대형주({stock_list}) 주가에 영향을 줄 수 있는 서로 다른 이슈를 최대 5개까지 추려주세요.
 
 중요: 사건의 사실관계와 성격만 설명하세요. 이미 일어난 주가 반응이나 시장의 해석
-(예: "이 때문에 주가가 올랐다/떨어졌다")은 절대 포함하지 마세요.
-
-뉴스 제목 목록:
-{articles_text}
-
-다음 JSON 형식으로만 답변하세요:
-{{"issues": [{{"name": "이슈명", "date": "YYYY-MM-DD", "factors": ["supply","policy","geopolitical","demand","tech_positive","incident"] 중 해당하는 것, "description": "사실관계 한두 문장 (주가 반응 언급 금지)"}}]}}"""
-
-    result = call_solar_json(prompt, api_key)
-    return result.get("issues", []) if "error" not in result else []
-
-
-# ---------------------------
-# 주가 분석
-# ---------------------------
-@st.cache_data
-def get_stock_data(ticker, start, end):
-    df = yf.download(ticker, start=start, end=end, progress=False)
-    if isinstance(df.columns, pd.MultiIndex):
-        df.columns = df.columns.get_level_values(0)
-    return df
-
-
-def analyze_stocks(companies, event_date, days_before, days_after):
-    start_date = event_date - timedelta(days=days_before)
-    end_date = event_date + timedelta(days=days_after)
-    normalized_dict = {}
-    summary_rows = []
-
-    for company in companies:
-        ticker = STOCKS[company]
-        df = get_stock_data(ticker, start_date, end_date)
-        if df.empty or "Close" not in df.columns:
-            continue
-        close = df["Close"].dropna()
-        if close.empty:
-            continue
-        idx = close.index.get_indexer([event_date], method="nearest")[0]
-        base_price = close.iloc[idx]
-        normalized = (close / base_price) * 100
-        normalized_dict[company] = normalized
-
-        before = normalized[normalized.index < event_date]
-        after = normalized[normalized.index >= event_date]
-        if len(before) == 0 or len(after) == 0:
-            continue
-        summary_rows.append({
-            "기업": company,
-            "final_change_pct": round(after.iloc[-1] - 100, 2),
-            "max_drop_pct": round(after.min() - 100, 2),
-        })
-
-    return normalized_dict, summary_rows
-
-
-# ---------------------------
-# 유사 사건 탐색 (NearestNeighbors)
-# ---------------------------
-def find_similar_events(issue_factors, past_events, k=3):
-    """
-    issue_factors: 오늘의 이슈가 가진 요인 리스트 (예: ["supply", "geopolitical"])
-    past_events: load_events()로 가져온 과거 사건 리스트
-    반환: [(유사도, 사건딕셔너리), ...] 유사도 높은 순
-    """
-    if not past_events:
-        return []
-
-    keys = list(FACTORS.keys())
-
-    def to_vector(factors):
-        return [1 if k in factors else 0 for k in keys]
-
-    X = np.array([to_vector(e["factors"]) for e in past_events])
-    query = np.array([to_vector(issue_factors)])
-
-    valid_idx = [i for i, row in enumerate(X) if row.sum() > 0]
-    if not valid_idx or query.sum() == 0:
-        return []
-
-    X_valid = X[valid_idx]
-    n_neighbors = min(k, len(valid_idx))
-
-    model = NearestNeighbors(n_neighbors=n_neighbors, metric="jaccard", algorithm="brute")
-    model.fit(X_valid)
-    distances, indices = model.kneighbors(query)
-
-    results = []
-    for dist, idx in zip(distances[0], indices[0]):
-        similarity = 1 - dist
-        if similarity > 0:
-            original_event = past_events[valid_idx[idx]]
-            results.append((similarity, original_event))
-
-    return results
-
-
-# ---------------------------
-# 이벤트 DB (지금은 session_state, 나중에 Supabase로 교체 예정)
-# ---------------------------
-def init_event_db():
-    if "event_db" not in st.session_state:
-        st.session_state.event_db = []
-
-
-def save_event(event_name, event_date_str, factors, summary_rows):
-    init_event_db()
-    stock_changes = {
-        row["기업"]: {"final_change_pct": row["final_change_pct"], "max_drop_pct": row["max_drop_pct"]}
-        for row in summary_rows
-    }
-    entry = {
-        "event_name": event_name,
-        "event_date": event_date_str,
-        "factors": factors,
-        "stock_changes": stock_changes,
-        "multi_event_day": False,
-    }
-    st.session_state.event_db.append(entry)
-
-    date_counts = {}
-    for e in st.session_state.event_db:
-        date_counts[e["event_date"]] = date_counts.get(e["event_date"], 0) + 1
-    for e in st.session_state.event_db:
-        e["multi_event_day"] = date_counts[e["event_date"]] > 1
-
-
-def load_events():
-    init_event_db()
-    return st.session_state.event_db
+(예: "이 때문에 주가가
