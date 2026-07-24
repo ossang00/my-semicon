@@ -57,11 +57,11 @@ st.sidebar.markdown("---")
 st.sidebar.markdown(f"**선택된 사건**: {event_name}")
 st.sidebar.markdown(f"**설명**: {event['description']}")
 
-st.sidebar.markdown("---")
-st.sidebar.subheader("뉴스 API (선택)")
-st.sidebar.caption("developers.naver.com 에서 무료로 키 발급 가능")
-naver_client_id = st.sidebar.text_input("Naver Client ID", type="password")
-naver_client_secret = st.sidebar.text_input("Naver Client Secret", type="password")
+# ---------------------------
+# 뉴스 API 키 - 시크릿에서 읽어오기
+# ---------------------------
+naver_client_id = st.secrets.get("NAVER_CLIENT_ID", "")
+naver_client_secret = st.secrets.get("NAVER_CLIENT_SECRET", "")
 use_news = bool(naver_client_id and naver_client_secret)
 
 if not selected_companies:
@@ -188,7 +188,7 @@ if use_news:
     else:
         st.info("뉴스 데이터를 가져오지 못했습니다. API 키를 확인해주세요.")
 else:
-    st.info("💡 사이드바에 네이버 뉴스 API 키를 입력하면 뉴스 트렌드 분석도 함께 볼 수 있어요.")
+    st.info("💡 뉴스 트렌드 분석을 보려면 Streamlit Cloud Settings → Secrets에 네이버 API 키를 등록해주세요.")
 
 # ---------------------------
 # 원본 데이터
