@@ -4,6 +4,7 @@ import pandas as pd
 import numpy as np
 import requests
 import json
+import urllib.parse
 from datetime import timedelta
 from sklearn.neighbors import NearestNeighbors
 
@@ -36,7 +37,7 @@ SOLAR_API_URL = "https://api.upstage.ai/v1/chat/completions"
 
 
 # ---------------------------
-# 네이버 뉴스 검색
+# 네이버 뉴스 검색 (오늘의 이슈 페이지에서만 사용)
 # ---------------------------
 @st.cache_data
 def search_naver_news(keyword, client_id, client_secret, sort="sim", display=30):
@@ -67,40 +68,10 @@ def clean_html(text):
             .replace("&quot;", '"').replace("&amp;", "&"))
 
 
-def search_articles_combined(keyword, client_id, client_secret):
-    """정확도순 + 최신순 결과를 합쳐서 더 넓게 기사를 모읍니다 (제목 기준 중복 제거)."""
-    articles_sim = search_naver_news(keyword, client_id, client_secret, sort="sim", display=30)
-    articles_date = search_naver_news(keyword, client_id, client_secret, sort="date", display=30)
-    combined = {}
-    for a in articles_sim + articles_date:
-        combined[a["title"]] = a
-    return list(combined.values())
-
-
-def cluster_articles_by_date(articles, gap_days=3):
-    """
-    기사 날짜가 gap_days 이내로 가까우면 같은 그룹으로 묶습니다.
-    기사 개수가 가장 많은 그룹이 리스트 맨 앞에 오도록 정렬해서 반환합니다.
-    """
-    if not articles:
-        return []
-
-    sorted_articles = sorted(articles, key=lambda a: a["date"])
-    clusters = []
-    current = [sorted_articles[0]]
-
-    for a in sorted_articles[1:]:
-        prev_date = pd.to_datetime(current[-1]["date"])
-        cur_date = pd.to_datetime(a["date"])
-        if (cur_date - prev_date).days <= gap_days:
-            current.append(a)
-        else:
-            clusters.append(current)
-            current = [a]
-    clusters.append(current)
-
-    clusters.sort(key=len, reverse=True)
-    return clusters
+def naver_search_url(keyword):
+    """사용자가 직접 검증할 수 있도록 네이버 뉴스 검색 페이지 링크를 만듭니다."""
+    query = urllib.parse.quote(keyword)
+    return f"https://search.naver.com/search.naver?where=news&query={query}"
 
 
 # ---------------------------
@@ -123,10 +94,23 @@ def call_solar_json(prompt, api_key, temperature=0.3):
         return {"error": str(e)}
 
 
-def suggest_factors(event_name, reason, api_key):
+def suggest_event_date_ai(event_name, api_key):
+    """기사 검색 없이, Solar 자체 지식으로 사건 발생일을 바로 추정합니다."""
+    prompt = f""""{event_name}"이라는 사건이 실제로 발생한 정확한 날짜를 알려주세요.
+
+- 잘 알려진 사건이면 정확한 날짜(YYYY-MM-DD)를 제시하고 confidence를 "high"로 표시하세요.
+- 대략적으로만 알거나 확신이 부족하면 confidence를 "medium" 또는 "low"로 표시하세요.
+- 사건 자체를 전혀 모르겠으면 date를 null로 표시하세요.
+
+다음 JSON 형식으로만 답변하세요:
+{{"date": "YYYY-MM-DD 또는 null", "confidence": "high"}}"""
+
+    return call_solar_json(prompt, api_key)
+
+
+def suggest_factors(event_name, api_key):
     factor_desc = "\n".join(f"- {k}: {v}" for k, v in FACTORS.items())
     prompt = f"""사건명: {event_name}
-설명: {reason}
 
 이 사건을 아래 요인 카테고리 중 해당하는 것(1개 이상, 복수 선택 가능)으로 분류해주세요.
 {factor_desc}
