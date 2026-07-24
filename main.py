@@ -8,11 +8,11 @@ from common import (
     analyze_stocks, save_event, load_events, init_event_db,
 )
 
-st.set_page_config(page_title="반도체 사건-주가 분석", layout="wide")
+st.set_page_config(page_title="반도체 이슈 분석", layout="wide")
 init_event_db()
 
-st.title("📊 반도체 사건 & 주가 반응 분석")
-st.caption("사건 키워드를 검색하면 AI가 정확한 발생일을 추정하고, 대형주 주가 반응을 분석합니다")
+st.title("📊 반도체 이슈와 주가 흐름")
+st.caption("사건 키워드를 검색하면 정확한 발생일을 추정하고, 대형주 주가 반응을 분석합니다")
 
 naver_id = st.secrets.get("NAVER_CLIENT_ID", "")
 naver_secret = st.secrets.get("NAVER_CLIENT_SECRET", "")
@@ -37,25 +37,25 @@ for key in ["active_event", "date_suggestion", "date_articles", "confirmed_event
 # 1. 사건 검색
 # ---------------------------
 st.subheader("1️⃣ 사건 검색")
-keyword = st.text_input("사건 키워드를 입력하세요", placeholder="예: 우크라이나 전쟁")
+keyword = st.text_input("사건 키워드를 입력하세요", placeholder="예: TSMC 공장 화재")
 
 col1, col2 = st.columns([1, 1])
 with col1:
-    if st.button("🔍 AI로 정확한 날짜 찾기", disabled=not keyword):
+    if st.button("🔍 정확한 날짜 찾기", disabled=not keyword):
         st.session_state.active_event = keyword
         st.session_state.confirmed_event = None
         articles = search_naver_news(keyword, naver_id, naver_secret, sort="sim", display=20)
         st.session_state.date_articles = articles
-        with st.spinner("Solar AI가 기사들을 분석해서 사건 발생일을 추정하는 중..."):
+        with st.spinner("기사들을 분석해서 사건 발생일을 추정하는 중..."):
             st.session_state.date_suggestion = suggest_event_date(keyword, articles, solar_key)
 
 with col2:
     if st.button("🔎 관련 사건 더보기", disabled=not keyword):
-        with st.spinner("Solar AI가 관련 사건들을 찾는 중..."):
+        with st.spinner("관련 사건들을 찾는 중..."):
             st.session_state.related_candidates = discover_related_events(keyword, solar_key)
 
 # ---------------------------
-# AI 날짜 추정 결과 표시
+# 날짜 추정 결과 표시
 # ---------------------------
 if st.session_state.date_suggestion:
     result = st.session_state.date_suggestion
@@ -63,7 +63,7 @@ if st.session_state.date_suggestion:
         st.error(f"Solar API 오류: {result['error']}")
     else:
         conf_emoji = {"high": "🟢", "medium": "🟡", "low": "🔴"}.get(result.get("confidence", ""), "⚪")
-        st.info(f"{conf_emoji} **AI 추정 사건일**: {result.get('date', '알 수 없음')} "
+        st.info(f"{conf_emoji} **추정 사건일**: {result.get('date', '알 수 없음')} "
                 f"(확신도: {result.get('confidence', '?')})\n\n**근거**: {result.get('reason', '')}")
 
         with st.expander("참고한 뉴스 기사 목록"):
@@ -104,7 +104,7 @@ if st.session_state.related_candidates:
         st.session_state.confirmed_event = None
         articles = search_naver_news(chosen_name, naver_id, naver_secret, sort="sim", display=20)
         st.session_state.date_articles = articles
-        with st.spinner("Solar AI가 기사들을 분석해서 사건 발생일을 추정하는 중..."):
+        with st.spinner("기사들을 분석해서 사건 발생일을 추정하는 중..."):
             st.session_state.date_suggestion = suggest_event_date(chosen_name, articles, solar_key)
         st.rerun()
 
@@ -143,7 +143,7 @@ if st.session_state.confirmed_event:
             st.plotly_chart(fig, use_container_width=True)
             st.dataframe(pd.DataFrame(summary_rows), use_container_width=True)
 
-            st.markdown("**사건 유형 태깅** (AI 제안, 확인/수정 가능)")
+            st.markdown("**사건 유형 태깅** (자동 제안, 확인/수정 가능)")
             suggested = st.session_state.factor_suggestion or []
             chosen_factors = []
             cols = st.columns(3)
