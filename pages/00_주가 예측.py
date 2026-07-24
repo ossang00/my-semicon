@@ -10,7 +10,7 @@ st.set_page_config(page_title="오늘의 이슈", layout="wide")
 init_event_db()
 
 st.title("🗞️ 오늘의 이슈 & 참고 예측")
-st.caption("최근 3일 내 반도체 관련 이슈를 AI가 찾아서, 저장된 과거 사건들과 비교합니다")
+st.caption("최근 3일 내 반도체 관련 이슈를 찾아서, 저장된 과거 사건들과 비교합니다")
 
 naver_id = st.secrets.get("NAVER_CLIENT_ID", "")
 naver_secret = st.secrets.get("NAVER_CLIENT_SECRET", "")
@@ -42,7 +42,7 @@ if st.button("🔍 오늘의 이슈 찾기 (최근 3일)"):
         st.session_state.todays_issues = []
     else:
         articles_text = "\n".join(f"- [{a['date']}] {a['title']}" for a in all_articles[:60])
-        with st.spinner("Solar AI가 이슈를 분류하는 중..."):
+        with st.spinner("이슈를 분류하는 중..."):
             issues = discover_todays_issues(articles_text, str(today), solar_key)
         st.session_state.todays_issues = issues
 
@@ -70,7 +70,7 @@ if st.session_state.get("todays_issues") is not None:
             st.caption("요인이 겹치는 과거 사건이 없어 참고할 사례가 부족합니다.")
             continue
 
-        st.write("**유사한 과거 사건 (요인 기준, NearestNeighbors)**")
+        st.write("**유사한 과거 사건 (요인 기준)**")
         for sim, e in top_matches:
             warn = " ⚠️ 동일 날짜에 다른 사건도 있었던 혼재 사례" if e["multi_event_day"] else ""
             st.markdown(f"- **{e['event_name']}** ({e['event_date']}) — 유사도 {sim:.0%}{warn}")
