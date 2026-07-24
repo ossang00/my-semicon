@@ -25,6 +25,11 @@ if not solar_key:
     st.error("Secrets에 SOLAR_API_KEY를 등록해주세요.")
     st.stop()
 
+CONFIDENCE_LABELS = {"high": "높음", "medium": "보통", "low": "낮음"}
+CONFIDENCE_EMOJI = {"high": "🟢", "medium": "🟡", "low": "🔴"}
+
+DEFAULT_COMPANIES = ["삼성전자", "SK하이닉스", "TSMC", "NVIDIA"]
+
 # ---------------------------
 # 세션 상태 초기화
 # ---------------------------
@@ -55,20 +60,24 @@ with col2:
             st.session_state.related_candidates = discover_related_events(keyword, solar_key)
 
 # ---------------------------
-# 날짜 추정 결과 표시
+# 날짜 추정 결과 표시 (신뢰도만 표시, 기사 보고 직접 확정)
 # ---------------------------
 if st.session_state.date_suggestion:
     result = st.session_state.date_suggestion
     if "error" in result:
         st.error(f"Solar API 오류: {result['error']}")
     else:
-        conf_emoji = {"high": "🟢", "medium": "🟡", "low": "🔴"}.get(result.get("confidence", ""), "⚪")
-        st.info(f"{conf_emoji} **추정 사건일**: {result.get('date', '알 수 없음')} "
-                f"(확신도: {result.get('confidence', '?')})\n\n**근거**: {result.get('reason', '')}")
+        confidence = result.get("confidence", "")
+        emoji = CONFIDENCE_EMOJI.get(confidence, "⚪")
+        label = CONFIDENCE_LABELS.get(confidence, "알 수 없음")
+        st.write(f"**신뢰도**: {emoji} {label}")
 
-        with st.expander("참고한 뉴스 기사 목록"):
+        with st.expander("📰 관련 기사 목록 (참고해서 날짜를 확정하세요)", expanded=True):
             for a in st.session_state.date_articles[:20]:
-                st.write(f"- [{a['date']}] {a['title']}")
+                if a.get("link"):
+                    st.markdown(f"- [{a['date']}] [{a['title']}]({a['link']})")
+                else:
+                    st.write(f"- [{a['date']}] {a['title']}")
 
         try:
             default_date = pd.to_datetime(result.get("date")).date()
@@ -119,9 +128,9 @@ if st.session_state.confirmed_event:
     st.subheader(f"2️⃣ '{event_name}' ({event_date.date()}) 주가 반응 분석")
 
     selected_companies = st.multiselect(
-        "비교할 기업 선택 (10개 중 검색해서 선택 가능)",
+        "비교할 기업 선택 (화면에 표시할 기업만 고르면 됩니다)",
         list(STOCKS.keys()),
-        default=["삼성전자", "SK하이닉스", "TSMC"],
+        default=DEFAULT_COMPANIES,
     )
     c1, c2 = st.columns(2)
     with c1:
@@ -152,8 +161,14 @@ if st.session_state.confirmed_event:
                     if st.checkbox(flabel, value=(fkey in suggested), key=f"factor_{fkey}"):
                         chosen_factors.append(fkey)
 
+            st.caption("💾 저장하면 화면에 표시된 기업과 상관없이 10개 대형주 전체가 분석되어 저장됩니다.")
+
             if st.button("💾 이 분석 저장하기"):
-                save_event(event_name, str(event_date.date()), chosen_factors, summary_rows)
+                with st.spinner("10개 대형주 전체 데이터를 분석해서 저장하는 중..."):
+                    _, full_summary_rows = analyze_stocks(
+                        list(STOCKS.keys()), event_date, days_before, days_after
+                    )
+                    save_event(event_name, str(event_date.date()), chosen_factors, full_summary_rows)
                 st.success(f"'{event_name}' 사건이 저장되었습니다. (현재 {len(load_events())}개 저장됨)")
         else:
             st.warning("주가 데이터를 가져오지 못했습니다.")
@@ -173,6 +188,7 @@ with st.expander(f"📄 저장된 사건 데이터 보기 ({len(load_events())}�
                 "사건명": e["event_name"],
                 "날짜": e["event_date"],
                 "요인": ", ".join(FACTORS.get(f, f) for f in e["factors"]),
+                "저장된 기업 수": len(e["stock_changes"]),
                 "동일날짜 다중사건": "⚠️" if e["multi_event_day"] else "",
             })
         st.dataframe(pd.DataFrame(rows), use_container_width=True)
