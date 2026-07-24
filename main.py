@@ -3,8 +3,8 @@ import pandas as pd
 import plotly.graph_objects as go
 from datetime import date
 from common import (
-    STOCKS, FACTORS, naver_search_url,
-    suggest_event_date_ai, suggest_factors, discover_related_events,
+    STOCKS, FACTORS, search_event_articles,
+    suggest_event_date_grounded, suggest_factors, discover_related_events,
     analyze_stocks, save_event, load_events, init_event_db,
 )
 
@@ -12,7 +12,7 @@ st.set_page_config(page_title="반도체 이슈 분석", layout="wide")
 init_event_db()
 
 st.title("📊 반도체 이슈와 주가 흐름")
-st.caption("사건 키워드를 검색하면 발생일을 추정하고, 대형주 주가 반응을 분석합니다")
+st.caption("사건 키워드를 검색하면 관련 기사를 근거로 정확한 발생일을 찾고, 대형주 주가 반응을 분석합니다")
 
 naver_id = st.secrets.get("NAVER_CLIENT_ID", "")
 naver_secret = st.secrets.get("NAVER_CLIENT_SECRET", "")
@@ -32,7 +32,7 @@ DEFAULT_COMPANIES = ["삼성전자", "SK하이닉스", "TSMC", "NVIDIA"]
 # ---------------------------
 # 세션 상태 초기화
 # ---------------------------
-for key in ["active_event", "date_suggestion", "confirmed_event",
+for key in ["active_event", "date_suggestion", "date_articles", "confirmed_event",
             "factor_suggestion", "related_candidates"]:
     if key not in st.session_state:
         st.session_state[key] = None
@@ -41,19 +41,21 @@ for key in ["active_event", "date_suggestion", "confirmed_event",
 def run_date_lookup(event_name):
     st.session_state.active_event = event_name
     st.session_state.confirmed_event = None
-    st.session_state.date_suggestion = suggest_event_date_ai(event_name, solar_key)
+    articles = search_event_articles(event_name, naver_id, naver_secret)
+    st.session_state.date_articles = articles
+    st.session_state.date_suggestion = suggest_event_date_grounded(event_name, articles, solar_key)
 
 
 # ---------------------------
 # 1. 사건 검색
 # ---------------------------
 st.subheader("1️⃣ 사건 검색")
-keyword = st.text_input("사건 키워드를 입력하세요", placeholder="예: TSMC 공장 화재")
+keyword = st.text_input("사건 키워드를 입력하세요", placeholder="예: 삼성전자 노조 파업")
 
 col1, col2 = st.columns([1, 1])
 with col1:
-    if st.button("🔍 날짜 찾기", disabled=not keyword):
-        with st.spinner("사건 발생일을 찾는 중..."):
+    if st.button("🔍 정확한 날짜 찾기", disabled=not keyword):
+        with st.spinner("관련 기사를 찾아서 날짜를 확인하는 중..."):
             run_date_lookup(keyword)
 
 with col2:
@@ -83,12 +85,21 @@ if st.session_state.date_suggestion:
                 st.write(f"**추정 날짜**: {default_date}  ·  **신뢰도**: {emoji} {label}")
             except Exception:
                 default_date = date.today()
-                st.warning("날짜 형식을 해석하지 못했습니다. 직접 입력해주세요.")
+                st.warning("날짜 형식을 해석하지 못했습니다. 아래 참고 자료를 확인하고 직접 입력해주세요.")
         else:
             default_date = date.today()
-            st.warning("이 사건의 날짜를 특정하지 못했습니다. 직접 검색해서 확인해주세요.")
+            st.warning("검색된 기사만으로는 날짜를 특정하지 못했습니다. 아래 참고 자료를 확인해주세요.")
 
-        st.link_button("🔗 네이버에서 관련 기사 확인하기", naver_search_url(event_name_for_key))
+        articles = st.session_state.date_articles or []
+        with st.expander(f"📰 참고 자료 보기 ({len(articles)}개 기사)"):
+            if not articles:
+                st.write("검색된 기사가 없습니다.")
+            else:
+                for a in articles:
+                    if a.get("link"):
+                        st.markdown(f"- **[{a['date']}]** [{a['title']}]({a['link']})  \n  {a['description']}")
+                    else:
+                        st.markdown(f"- **[{a['date']}]** {a['title']}  \n  {a['description']}")
 
         confirmed_date = st.date_input("사건 발생일 확인/수정", value=default_date, key=date_key)
 
@@ -113,7 +124,7 @@ if st.session_state.related_candidates:
 
     if st.button("이 사건으로 날짜 찾기"):
         chosen_name = candidates[idx]["name"]
-        with st.spinner("사건 발생일을 찾는 중..."):
+        with st.spinner("관련 기사를 찾아서 날짜를 확인하는 중..."):
             run_date_lookup(chosen_name)
         st.rerun()
 
