@@ -9,7 +9,7 @@ from common import (
 st.set_page_config(page_title="오늘의 이슈", layout="wide")
 init_event_db()
 
-st.title("🗞️ 오늘의 이슈 & 참고 예측")
+st.title("🗞️ 오늘의 반도체 이슈")
 st.caption("최근 3일 내 반도체 관련 이슈를 찾아서, 저장된 과거 사건들과 비교합니다")
 
 naver_id = st.secrets.get("NAVER_CLIENT_ID", "")
@@ -19,8 +19,6 @@ solar_key = st.secrets.get("SOLAR_API_KEY", "")
 if not (naver_id and naver_secret and solar_key):
     st.error("Secrets에 NAVER_CLIENT_ID, NAVER_CLIENT_SECRET, SOLAR_API_KEY를 등록해주세요.")
     st.stop()
-
-st.info("⚠️ 이 페이지는 미래를 예측하지 않습니다. 과거 유사 사건들의 반응 범위를 '참고 정보'로만 제공합니다.")
 
 if st.button("🔍 오늘의 이슈 찾기 (최근 3일)"):
     today = date.today()
