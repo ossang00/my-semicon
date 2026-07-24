@@ -57,7 +57,8 @@ def search_naver_news(keyword, client_id, client_secret, sort="sim", display=20)
         except Exception:
             continue
         title = clean_html(item["title"])
-        articles.append({"date": str(pub_date), "title": title})
+        link = item.get("link", "") or item.get("originallink", "")
+        articles.append({"date": str(pub_date), "title": title, "link": link})
     return articles
 
 
