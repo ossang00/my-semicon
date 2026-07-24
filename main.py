@@ -60,7 +60,7 @@ with col2:
             st.session_state.related_candidates = discover_related_events(keyword, solar_key)
 
 # ---------------------------
-# 날짜 추정 결과 표시 (신뢰도만 표시, 기사 보고 직접 확정)
+# 날짜 추정 결과 표시 (신뢰도 + 추정 날짜, 바로 확정 가능)
 # ---------------------------
 if st.session_state.date_suggestion:
     result = st.session_state.date_suggestion
@@ -70,19 +70,22 @@ if st.session_state.date_suggestion:
         confidence = result.get("confidence", "")
         emoji = CONFIDENCE_EMOJI.get(confidence, "⚪")
         label = CONFIDENCE_LABELS.get(confidence, "알 수 없음")
-        st.write(f"**신뢰도**: {emoji} {label}")
 
-        with st.expander("📰 관련 기사 목록 (참고해서 날짜를 확정하세요)", expanded=True):
+        try:
+            default_date = pd.to_datetime(result.get("date")).date()
+            date_display = str(default_date)
+        except Exception:
+            default_date = date.today()
+            date_display = "추정 실패"
+
+        st.write(f"**추정 날짜**: {date_display}  ·  **신뢰도**: {emoji} {label}")
+
+        with st.expander("📰 관련 기사 목록 (참고해서 날짜를 확인하세요)", expanded=(confidence != "high")):
             for a in st.session_state.date_articles[:20]:
                 if a.get("link"):
                     st.markdown(f"- [{a['date']}] [{a['title']}]({a['link']})")
                 else:
                     st.write(f"- [{a['date']}] {a['title']}")
-
-        try:
-            default_date = pd.to_datetime(result.get("date")).date()
-        except Exception:
-            default_date = date.today()
 
         confirmed_date = st.date_input("사건 발생일 확인/수정", value=default_date, key="date_confirm_input")
 
