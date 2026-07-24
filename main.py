@@ -1,199 +1,162 @@
 import streamlit as st
+import yfinance as yf
 import pandas as pd
-import plotly.graph_objects as go
-from datetime import date
-from common import (
-    STOCKS, FACTORS, search_naver_news, call_solar_json,
-    suggest_event_date, suggest_factors, discover_related_events,
-    analyze_stocks, save_event, load_events, init_event_db,
-)
-
-st.set_page_config(page_title="반도체 이슈 분석", layout="wide")
-init_event_db()
-
-st.title("📊 반도체 이슈와 주가 흐름")
-st.caption("사건 키워드를 검색하면 정확한 발생일을 추정하고, 대형주 주가 반응을 분석합니다")
-
-naver_id = st.secrets.get("NAVER_CLIENT_ID", "")
-naver_secret = st.secrets.get("NAVER_CLIENT_SECRET", "")
-solar_key = st.secrets.get("SOLAR_API_KEY", "")
-
-if not (naver_id and naver_secret):
-    st.error("Secrets에 NAVER_CLIENT_ID, NAVER_CLIENT_SECRET을 등록해주세요.")
-    st.stop()
-if not solar_key:
-    st.error("Secrets에 SOLAR_API_KEY를 등록해주세요.")
-    st.stop()
-
-CONFIDENCE_LABELS = {"high": "높음", "medium": "보통", "low": "낮음"}
-CONFIDENCE_EMOJI = {"high": "🟢", "medium": "🟡", "low": "🔴"}
-
-DEFAULT_COMPANIES = ["삼성전자", "SK하이닉스", "TSMC", "NVIDIA"]
+import numpy as np
+import requests
+import json
+from datetime import timedelta
+from sklearn.neighbors import NearestNeighbors
 
 # ---------------------------
-# 세션 상태 초기화
+# 상수 정의
 # ---------------------------
-for key in ["active_event", "date_suggestion", "date_articles", "confirmed_event",
-            "factor_suggestion", "related_candidates"]:
-    if key not in st.session_state:
-        st.session_state[key] = None
+STOCKS = {
+    "삼성전자": "005930.KS",
+    "SK하이닉스": "000660.KS",
+    "TSMC": "TSM",
+    "Intel": "INTC",
+    "NVIDIA": "NVDA",
+    "ASML": "ASML",
+    "AMD": "AMD",
+    "Qualcomm": "QCOM",
+    "Micron": "MU",
+    "Broadcom": "AVGO",
+}
+
+FACTORS = {
+    "supply": "공급 차질형",
+    "policy": "정책/규제형",
+    "geopolitical": "지정학적 리스크형",
+    "demand": "수요/업황형",
+    "tech_positive": "기술/실적 호재형",
+    "incident": "사고/오염형",
+}
+
+SOLAR_API_URL = "https://api.upstage.ai/v1/chat/completions"
+
 
 # ---------------------------
-# 1. 사건 검색
+# 네이버 뉴스 검색
 # ---------------------------
-st.subheader("1️⃣ 사건 검색")
-keyword = st.text_input("사건 키워드를 입력하세요", placeholder="예: TSMC 공장 화재")
-
-col1, col2 = st.columns([1, 1])
-with col1:
-    if st.button("🔍 정확한 날짜 찾기", disabled=not keyword):
-        st.session_state.active_event = keyword
-        st.session_state.confirmed_event = None
-        articles = search_naver_news(keyword, naver_id, naver_secret, sort="sim", display=20)
-        st.session_state.date_articles = articles
-        with st.spinner("기사들을 분석해서 사건 발생일을 추정하는 중..."):
-            st.session_state.date_suggestion = suggest_event_date(keyword, articles, solar_key)
-
-with col2:
-    if st.button("🔎 관련 사건 더보기", disabled=not keyword):
-        with st.spinner("관련 사건들을 찾는 중..."):
-            st.session_state.related_candidates = discover_related_events(keyword, solar_key)
-
-# ---------------------------
-# 날짜 추정 결과 표시 (신뢰도 + 추정 날짜, 바로 확정 가능)
-# ---------------------------
-if st.session_state.date_suggestion:
-    result = st.session_state.date_suggestion
-    if "error" in result:
-        st.error(f"Solar API 오류: {result['error']}")
-    else:
-        confidence = result.get("confidence", "")
-        emoji = CONFIDENCE_EMOJI.get(confidence, "⚪")
-        label = CONFIDENCE_LABELS.get(confidence, "알 수 없음")
-
+@st.cache_data
+def search_naver_news(keyword, client_id, client_secret, sort="sim", display=30):
+    url = "https://openapi.naver.com/v1/search/news.json"
+    headers = {
+        "X-Naver-Client-Id": client_id,
+        "X-Naver-Client-Secret": client_secret,
+    }
+    params = {"query": keyword, "display": display, "sort": sort}
+    res = requests.get(url, headers=headers, params=params, timeout=10)
+    if res.status_code != 200:
+        return []
+    items = res.json().get("items", [])
+    articles = []
+    for item in items:
         try:
-            default_date = pd.to_datetime(result.get("date")).date()
-            date_display = str(default_date)
+            pub_date = pd.to_datetime(item["pubDate"]).date()
         except Exception:
-            default_date = date.today()
-            date_display = "추정 실패"
+            continue
+        title = clean_html(item["title"])
+        link = item.get("link", "") or item.get("originallink", "")
+        articles.append({"date": str(pub_date), "title": title, "link": link})
+    return articles
 
-        st.write(f"**추정 날짜**: {date_display}  ·  **신뢰도**: {emoji} {label}")
 
-        with st.expander("📰 관련 기사 목록 (참고해서 날짜를 확인하세요)", expanded=(confidence != "high")):
-            for a in st.session_state.date_articles[:20]:
-                if a.get("link"):
-                    st.markdown(f"- [{a['date']}] [{a['title']}]({a['link']})")
-                else:
-                    st.write(f"- [{a['date']}] {a['title']}")
+def clean_html(text):
+    return (text.replace("<b>", "").replace("</b>", "")
+            .replace("&quot;", '"').replace("&amp;", "&"))
 
-        confirmed_date = st.date_input("사건 발생일 확인/수정", value=default_date, key="date_confirm_input")
 
-        if st.button("✅ 이 날짜로 확정"):
-            st.session_state.confirmed_event = {
-                "name": st.session_state.active_event,
-                "date": pd.to_datetime(confirmed_date),
-            }
-            with st.spinner("사건 유형 분류 중..."):
-                st.session_state.factor_suggestion = suggest_factors(
-                    st.session_state.active_event, result.get("reason", ""), solar_key
-                )
-            st.rerun()
+def search_articles_combined(keyword, client_id, client_secret):
+    """정확도순 + 최신순 결과를 합쳐서 더 넓게 기사를 모읍니다 (제목 기준 중복 제거)."""
+    articles_sim = search_naver_news(keyword, client_id, client_secret, sort="sim", display=30)
+    articles_date = search_naver_news(keyword, client_id, client_secret, sort="date", display=30)
+    combined = {}
+    for a in articles_sim + articles_date:
+        combined[a["title"]] = a
+    return list(combined.values())
 
-# ---------------------------
-# 관련 사건 후보 표시
-# ---------------------------
-if st.session_state.related_candidates:
-    st.markdown("---")
-    st.subheader("🔎 관련 사건 후보")
-    candidates = st.session_state.related_candidates
-    labels = [f"{c.get('name', '?')} ({c.get('approx_date', '?')}) — {c.get('reason', '')}" for c in candidates]
-    idx = st.radio("분석하고 싶은 사건을 선택하세요", range(len(labels)), format_func=lambda i: labels[i])
 
-    if st.button("이 사건으로 날짜 다시 찾기"):
-        chosen_name = candidates[idx]["name"]
-        st.session_state.active_event = chosen_name
-        st.session_state.confirmed_event = None
-        articles = search_naver_news(chosen_name, naver_id, naver_secret, sort="sim", display=20)
-        st.session_state.date_articles = articles
-        with st.spinner("기사들을 분석해서 사건 발생일을 추정하는 중..."):
-            st.session_state.date_suggestion = suggest_event_date(chosen_name, articles, solar_key)
-        st.rerun()
+def cluster_articles_by_date(articles, gap_days=3):
+    """
+    기사 날짜가 gap_days 이내로 가까우면 같은 그룹으로 묶습니다.
+    기사 개수가 가장 많은 그룹이 리스트 맨 앞에 오도록 정렬해서 반환합니다.
+    """
+    if not articles:
+        return []
 
-# ---------------------------
-# 2. 확정된 사건 → 주가 분석
-# ---------------------------
-if st.session_state.confirmed_event:
-    st.markdown("---")
-    event_name = st.session_state.confirmed_event["name"]
-    event_date = st.session_state.confirmed_event["date"]
+    sorted_articles = sorted(articles, key=lambda a: a["date"])
+    clusters = []
+    current = [sorted_articles[0]]
 
-    st.subheader(f"2️⃣ '{event_name}' ({event_date.date()}) 주가 반응 분석")
-
-    selected_companies = st.multiselect(
-        "비교할 기업 선택 (화면에 표시할 기업만 고르면 됩니다)",
-        list(STOCKS.keys()),
-        default=DEFAULT_COMPANIES,
-    )
-    c1, c2 = st.columns(2)
-    with c1:
-        days_before = st.slider("사건 이전 기간 (일)", 5, 60, 30)
-    with c2:
-        days_after = st.slider("사건 이후 기간 (일)", 5, 60, 30)
-
-    if selected_companies:
-        normalized_dict, summary_rows = analyze_stocks(selected_companies, event_date, days_before, days_after)
-
-        if normalized_dict:
-            fig = go.Figure()
-            for company, series in normalized_dict.items():
-                fig.add_trace(go.Scatter(x=series.index, y=series.values, mode="lines", name=company))
-            fig.add_vline(x=event_date, line_dash="dash", line_color="red",
-                          annotation_text="사건 발생일", annotation_position="top")
-            fig.update_layout(xaxis_title="날짜", yaxis_title="정규화 주가 (사건일=100)",
-                              hovermode="x unified", height=500)
-            st.plotly_chart(fig, use_container_width=True)
-            st.dataframe(pd.DataFrame(summary_rows), use_container_width=True)
-
-            st.markdown("**사건 유형 태깅** (자동 제안, 확인/수정 가능)")
-            suggested = st.session_state.factor_suggestion or []
-            chosen_factors = []
-            cols = st.columns(3)
-            for i, (fkey, flabel) in enumerate(FACTORS.items()):
-                with cols[i % 3]:
-                    if st.checkbox(flabel, value=(fkey in suggested), key=f"factor_{fkey}"):
-                        chosen_factors.append(fkey)
-
-            st.caption("💾 저장하면 화면에 표시된 기업과 상관없이 10개 대형주 전체가 분석되어 저장됩니다.")
-
-            if st.button("💾 이 분석 저장하기"):
-                with st.spinner("10개 대형주 전체 데이터를 분석해서 저장하는 중..."):
-                    _, full_summary_rows = analyze_stocks(
-                        list(STOCKS.keys()), event_date, days_before, days_after
-                    )
-                    save_event(event_name, str(event_date.date()), chosen_factors, full_summary_rows)
-                st.success(f"'{event_name}' 사건이 저장되었습니다. (현재 {len(load_events())}개 저장됨)")
+    for a in sorted_articles[1:]:
+        prev_date = pd.to_datetime(current[-1]["date"])
+        cur_date = pd.to_datetime(a["date"])
+        if (cur_date - prev_date).days <= gap_days:
+            current.append(a)
         else:
-            st.warning("주가 데이터를 가져오지 못했습니다.")
-    else:
-        st.warning("비교할 기업을 최소 1개 이상 선택해주세요.")
+            clusters.append(current)
+            current = [a]
+    clusters.append(current)
+
+    clusters.sort(key=len, reverse=True)
+    return clusters
+
 
 # ---------------------------
-# 저장된 데이터 확인
+# Solar API 호출 (JSON 구조화 출력)
 # ---------------------------
-st.markdown("---")
-with st.expander(f"📄 저장된 사건 데이터 보기 ({len(load_events())}개)"):
-    events = load_events()
-    if events:
-        rows = []
-        for e in events:
-            rows.append({
-                "사건명": e["event_name"],
-                "날짜": e["event_date"],
-                "요인": ", ".join(FACTORS.get(f, f) for f in e["factors"]),
-                "저장된 기업 수": len(e["stock_changes"]),
-                "동일날짜 다중사건": "⚠️" if e["multi_event_day"] else "",
-            })
-        st.dataframe(pd.DataFrame(rows), use_container_width=True)
-    else:
-        st.write("아직 저장된 사건이 없습니다.")
+def call_solar_json(prompt, api_key, temperature=0.3):
+    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+    payload = {
+        "model": "solar-pro2",
+        "messages": [{"role": "user", "content": prompt}],
+        "temperature": temperature,
+        "response_format": {"type": "json_object"},
+    }
+    try:
+        res = requests.post(SOLAR_API_URL, headers=headers, json=payload, timeout=30)
+        res.raise_for_status()
+        content = res.json()["choices"][0]["message"]["content"]
+        return json.loads(content)
+    except Exception as e:
+        return {"error": str(e)}
+
+
+def suggest_factors(event_name, reason, api_key):
+    factor_desc = "\n".join(f"- {k}: {v}" for k, v in FACTORS.items())
+    prompt = f"""사건명: {event_name}
+설명: {reason}
+
+이 사건을 아래 요인 카테고리 중 해당하는 것(1개 이상, 복수 선택 가능)으로 분류해주세요.
+{factor_desc}
+
+다음 JSON 형식으로만 답변하세요:
+{{"factors": ["key1", "key2"]}}"""
+
+    result = call_solar_json(prompt, api_key)
+    return result.get("factors", []) if "error" not in result else []
+
+
+def discover_related_events(seed_keyword, api_key):
+    prompt = f""""{seed_keyword}"와 관련해서, 반도체 산업(공급망, 정책, 지정학, 수요, 기술, 사고 등)에
+영향을 준 과거 사건 10개를 폭넓게 제시해주세요.
+
+직접적으로 비슷하지 않아도 반도체 대형주 주가에 영향을 줬을 법한 사건이면 포함하세요
+(예: 특정 기업의 공장 사고, 수출 규제, 상장/실적 이벤트, 지정학적 리스크 등 다양한 종류).
+
+다음 JSON 형식으로만 답변하세요, 정확히 10개를 제시하세요:
+{{"events": [{{"name": "사건명", "approx_date": "YYYY-MM 또는 YYYY-MM-DD", "reason": "왜 관련있는지 한 줄"}}]}}"""
+
+    result = call_solar_json(prompt, api_key)
+    return result.get("events", []) if "error" not in result else []
+
+
+def discover_todays_issues(articles_text, today_str, api_key):
+    stock_list = ", ".join(STOCKS.keys())
+    prompt = f"""오늘은 {today_str}입니다. 아래는 최근 3일간 수집된 반도체 관련 뉴스 제목 목록입니다.
+
+이 목록에서 반도체 대형주({stock_list}) 주가에 영향을 줄 수 있는 서로 다른 이슈를 최대 5개까지 추려주세요.
+
+중요: 사건의 사실관계와 성격만 설명하세요. 이미 일어난 주가 반응이나 시장의 해석
+(예: "이 때문에 주가가
