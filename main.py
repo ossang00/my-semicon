@@ -3,8 +3,8 @@ import pandas as pd
 import plotly.graph_objects as go
 from datetime import date
 from common import (
-    STOCKS, FACTORS, search_articles_combined, cluster_articles_by_date,
-    suggest_factors, discover_related_events,
+    STOCKS, FACTORS, naver_search_url,
+    suggest_event_date_ai, suggest_factors, discover_related_events,
     analyze_stocks, save_event, load_events, init_event_db,
 )
 
@@ -12,7 +12,7 @@ st.set_page_config(page_title="반도체 이슈 분석", layout="wide")
 init_event_db()
 
 st.title("📊 반도체 이슈와 주가 흐름")
-st.caption("사건 키워드를 검색하면 기사 시기를 묶어서 보여주고, 대형주 주가 반응을 분석합니다")
+st.caption("사건 키워드를 검색하면 발생일을 추정하고, 대형주 주가 반응을 분석합니다")
 
 naver_id = st.secrets.get("NAVER_CLIENT_ID", "")
 naver_secret = st.secrets.get("NAVER_CLIENT_SECRET", "")
@@ -25,22 +25,23 @@ if not solar_key:
     st.error("Secrets에 SOLAR_API_KEY를 등록해주세요.")
     st.stop()
 
+CONFIDENCE_LABELS = {"high": "높음", "medium": "보통", "low": "낮음"}
+CONFIDENCE_EMOJI = {"high": "🟢", "medium": "🟡", "low": "🔴"}
 DEFAULT_COMPANIES = ["삼성전자", "SK하이닉스", "TSMC", "NVIDIA"]
 
 # ---------------------------
 # 세션 상태 초기화
 # ---------------------------
-for key in ["active_event", "article_clusters", "confirmed_event",
+for key in ["active_event", "date_suggestion", "confirmed_event",
             "factor_suggestion", "related_candidates"]:
     if key not in st.session_state:
         st.session_state[key] = None
 
 
-def run_article_search(event_name):
+def run_date_lookup(event_name):
     st.session_state.active_event = event_name
     st.session_state.confirmed_event = None
-    all_articles = search_articles_combined(event_name, naver_id, naver_secret)
-    st.session_state.article_clusters = cluster_articles_by_date(all_articles)
+    st.session_state.date_suggestion = suggest_event_date_ai(event_name, solar_key)
 
 
 # ---------------------------
@@ -51,9 +52,9 @@ keyword = st.text_input("사건 키워드를 입력하세요", placeholder="예:
 
 col1, col2 = st.columns([1, 1])
 with col1:
-    if st.button("🔍 기사 검색", disabled=not keyword):
-        with st.spinner("기사를 검색하고 시기별로 묶는 중..."):
-            run_article_search(keyword)
+    if st.button("🔍 날짜 찾기", disabled=not keyword):
+        with st.spinner("사건 발생일을 찾는 중..."):
+            run_date_lookup(keyword)
 
 with col2:
     if st.button("🔎 관련 사건 더보기", disabled=not keyword):
@@ -61,51 +62,34 @@ with col2:
             st.session_state.related_candidates = discover_related_events(keyword, solar_key)
 
 # ---------------------------
-# 기사 클러스터 표시 + 체크박스로 날짜 확정
+# 날짜 추정 결과 표시
 # ---------------------------
-if st.session_state.article_clusters:
-    clusters = st.session_state.article_clusters
+if st.session_state.date_suggestion:
+    result = st.session_state.date_suggestion
     event_name_for_key = st.session_state.active_event
+    date_key = f"date_input_{event_name_for_key}"
 
-    if not clusters:
-        st.warning("검색된 기사가 없습니다. 다른 키워드로 시도해보세요.")
+    if "error" in result:
+        st.error(f"Solar API 오류: {result['error']}")
     else:
-        st.markdown("**기사가 몰린 시기별로 묶었습니다. 관련 있는 기사만 체크하세요.**")
+        confidence = result.get("confidence", "")
+        emoji = CONFIDENCE_EMOJI.get(confidence, "⚪")
+        label = CONFIDENCE_LABELS.get(confidence, "알 수 없음")
+        raw_date = result.get("date")
 
-        checked_dates = []
-        top_cluster = clusters[0]
-        st.write(f"🟢 **가장 유력한 시기**: {top_cluster[0]['date']} ~ {top_cluster[-1]['date']} "
-                 f"({len(top_cluster)}개 기사)")
-
-        for i, art in enumerate(top_cluster):
-            key = f"art_{event_name_for_key}_0_{i}"
-            checked = st.checkbox(f"[{art['date']}] {art['title']}", value=True, key=key)
-            if checked:
-                checked_dates.append(art["date"])
-
-        if len(clusters) > 1:
-            with st.expander(f"다른 시기 기사도 보기 ({len(clusters) - 1}개 그룹)"):
-                for c_idx, cluster in enumerate(clusters[1:], start=1):
-                    st.write(f"**그룹 {c_idx + 1}**: {cluster[0]['date']} ~ {cluster[-1]['date']} "
-                             f"({len(cluster)}개 기사)")
-                    for i, art in enumerate(cluster):
-                        key = f"art_{event_name_for_key}_{c_idx}_{i}"
-                        checked = st.checkbox(f"[{art['date']}] {art['title']}", value=False, key=key)
-                        if checked:
-                            checked_dates.append(art["date"])
-
-        computed_suggested_date = min(checked_dates) if checked_dates else None
-        date_key = f"date_input_{event_name_for_key}"
-
-        if computed_suggested_date:
-            st.info(f"체크된 기사 기준 가장 이른 날짜: **{computed_suggested_date}**")
-            if st.button("📅 체크한 기사 기준으로 날짜 적용"):
-                st.session_state[date_key] = pd.to_datetime(computed_suggested_date).date()
-                st.rerun()
+        if raw_date and raw_date != "null":
+            try:
+                default_date = pd.to_datetime(raw_date).date()
+                st.write(f"**추정 날짜**: {default_date}  ·  **신뢰도**: {emoji} {label}")
+            except Exception:
+                default_date = date.today()
+                st.warning("날짜 형식을 해석하지 못했습니다. 직접 입력해주세요.")
         else:
-            st.warning("체크된 기사가 없습니다. 최소 1개 이상 체크해주세요.")
+            default_date = date.today()
+            st.warning("이 사건의 날짜를 특정하지 못했습니다. 직접 검색해서 확인해주세요.")
 
-        default_date = pd.to_datetime(computed_suggested_date).date() if computed_suggested_date else date.today()
+        st.link_button("🔗 네이버에서 관련 기사 확인하기", naver_search_url(event_name_for_key))
+
         confirmed_date = st.date_input("사건 발생일 확인/수정", value=default_date, key=date_key)
 
         if st.button("✅ 이 날짜로 확정"):
@@ -114,7 +98,7 @@ if st.session_state.article_clusters:
                 "date": pd.to_datetime(confirmed_date),
             }
             with st.spinner("사건 유형 분류 중..."):
-                st.session_state.factor_suggestion = suggest_factors(event_name_for_key, "", solar_key)
+                st.session_state.factor_suggestion = suggest_factors(event_name_for_key, solar_key)
             st.rerun()
 
 # ---------------------------
@@ -127,10 +111,10 @@ if st.session_state.related_candidates:
     labels = [f"{c.get('name', '?')} ({c.get('approx_date', '?')}) — {c.get('reason', '')}" for c in candidates]
     idx = st.radio("분석하고 싶은 사건을 선택하세요", range(len(labels)), format_func=lambda i: labels[i])
 
-    if st.button("이 사건으로 기사 검색"):
+    if st.button("이 사건으로 날짜 찾기"):
         chosen_name = candidates[idx]["name"]
-        with st.spinner("기사를 검색하고 시기별로 묶는 중..."):
-            run_article_search(chosen_name)
+        with st.spinner("사건 발생일을 찾는 중..."):
+            run_date_lookup(chosen_name)
         st.rerun()
 
 # ---------------------------
