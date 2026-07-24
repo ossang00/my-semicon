@@ -2,7 +2,6 @@ import streamlit as st
 import yfinance as yf
 import pandas as pd
 import plotly.graph_objects as go
-import plotly.express as px
 from datetime import timedelta
 import requests
 
@@ -19,13 +18,13 @@ naver_client_secret = st.secrets.get("NAVER_CLIENT_SECRET", "")
 use_news = bool(naver_client_id and naver_client_secret)
 
 @st.cache_data
-def search_naver_news(keyword, client_id, client_secret, display=30):
+def search_naver_news(keyword, client_id, client_secret, sort="date", display=30):
     url = "https://openapi.naver.com/v1/search/news.json"
     headers = {
         "X-Naver-Client-Id": client_id,
         "X-Naver-Client-Secret": client_secret,
     }
-    params = {"query": keyword, "display": display, "sort": "date"}
+    params = {"query": keyword, "display": display, "sort": sort}
     res = requests.get(url, headers=headers, params=params, timeout=10)
     if res.status_code != 200:
         return None
@@ -47,14 +46,12 @@ DEFAULT_EVENTS = {
 }
 
 # ---------------------------
-# 반도체 관련 종목 유니버스 (확장)
+# 반도체 관련 종목 유니버스
 # ---------------------------
 STOCK_UNIVERSE = {
-    # 한국 - 종합/메모리
     "삼성전자": "005930.KS",
     "SK하이닉스": "000660.KS",
     "DB하이텍": "000990.KS",
-    # 한국 - 소재/부품/장비
     "동진쎄미켐": "005290.KS",
     "솔브레인": "357780.KS",
     "SK머티리얼즈에어플러스": "290690.KQ",
@@ -68,7 +65,6 @@ STOCK_UNIVERSE = {
     "유니테스트": "086390.KQ",
     "티씨케이": "064760.KQ",
     "하나머티리얼즈": "166090.KQ",
-    # 미국 - 종합/설계/파운드리
     "TSMC (미국상장)": "TSM",
     "Intel": "INTC",
     "NVIDIA": "NVDA",
@@ -81,18 +77,14 @@ STOCK_UNIVERSE = {
     "ON Semiconductor": "ON",
     "Analog Devices": "ADI",
     "Skyworks": "SWKS",
-    # 미국 - 장비
     "Applied Materials": "AMAT",
     "Lam Research": "LRCX",
     "KLA Corporation": "KLAC",
-    # 네덜란드 - 장비(EUV)
     "ASML": "ASML",
-    # 일본 - 소재/장비
     "Tokyo Electron": "8035.T",
     "Shin-Etsu Chemical": "4063.T",
     "Sumco": "3436.T",
     "Advantest": "6857.T",
-    # 대만
     "UMC (연합미전)": "UMC",
     "ASE Technology": "ASX",
 }
@@ -125,10 +117,20 @@ else:
     if not use_news:
         st.sidebar.warning("뉴스 검색을 쓰려면 Secrets에 네이버 API 키 등록이 필요해요.")
     else:
+        st.sidebar.caption(
+            "💡 팁: 넓은 키워드는 오늘 날짜 기사만 잔뜩 나올 수 있어요. "
+            "가능하면 '호르무즈 봉쇄 6월'처럼 시기나 관련 키워드를 함께 넣거나, "
+            "'정확도순'으로 최초 보도를 먼저 찾아보세요."
+        )
         search_keyword = st.sidebar.text_input("사건 키워드로 검색", placeholder="예: 삼성 파운드리 수율")
+        sort_option = st.sidebar.radio(
+            "정렬 방식", ["최신순", "정확도순"], horizontal=True,
+            help="정확도순은 관련도가 높은 대표 기사(최초 보도일 가능성)를 우선 보여줍니다.",
+        )
+        sort_param = "date" if sort_option == "최신순" else "sim"
 
         if search_keyword:
-            news_data = search_naver_news(search_keyword, naver_client_id, naver_client_secret)
+            news_data = search_naver_news(search_keyword, naver_client_id, naver_client_secret, sort=sort_param)
 
             if news_data and news_data.get("items"):
                 items = news_data["items"]
@@ -162,10 +164,8 @@ else:
 st.sidebar.markdown("---")
 st.sidebar.markdown(f"**현재 선택된 사건**: {st.session_state.event_label}")
 st.sidebar.markdown(f"**사건일**: {st.session_state.event_date.date()}")
-st.sidebar.markdown(f"**뉴스 검색 키워드**: {st.session_state.event_keyword}")
 
 event_date = st.session_state.event_date
-event_keyword = st.session_state.event_keyword
 
 # ---------------------------
 # 사이드바 - 종목 & 기간 선택
@@ -258,40 +258,6 @@ for company, normalized in data_dict.items():
     })
 
 st.dataframe(pd.DataFrame(summary_rows), use_container_width=True)
-
-# ---------------------------
-# 뉴스 트렌드
-# ---------------------------
-if use_news:
-    st.subheader("3️⃣ 관련 뉴스 건수 추이")
-
-    news_data = search_naver_news(event_keyword, naver_client_id, naver_client_secret, display=100)
-
-    if news_data and news_data.get("items"):
-        dates = []
-        for item in news_data["items"]:
-            try:
-                dates.append(pd.to_datetime(item["pubDate"]).date())
-            except Exception:
-                continue
-
-        if dates:
-            news_df = pd.DataFrame({"date": pd.to_datetime(dates)})
-            news_count = news_df.groupby("date").size().reset_index(name="count")
-
-            fig2 = px.bar(
-                news_count, x="date", y="count",
-                title=f"'{event_keyword}' 관련 뉴스 건수",
-                labels={"date": "날짜", "count": "기사 건수"},
-            )
-            fig2.add_vline(x=event_date, line_dash="dash", line_color="red")
-            st.plotly_chart(fig2, use_container_width=True)
-        else:
-            st.info("뉴스 날짜를 파싱하지 못했습니다.")
-    else:
-        st.info("뉴스 데이터를 가져오지 못했습니다.")
-else:
-    st.info("💡 뉴스 트렌드 분석을 보려면 Secrets에 네이버 API 키를 등록해주세요.")
 
 # ---------------------------
 # 원본 데이터
